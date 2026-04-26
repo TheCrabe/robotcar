@@ -1,8 +1,9 @@
 """Records driving trajectories (observations + actions) for training.
 
-Frames are buffered in memory. On a sim-triggered terminal step (= crash), the
-whole pending buffer is discarded — failure trajectories never reach the CSV.
-On a clean quit (ESC), the buffer is committed to disk.
+Frames are buffered in memory. The buffer is persisted only on an explicit
+``commit_buffer`` call (driven by the SPACE key in main.py). On a detected
+sim reset (= crash) or on quit (ESC), the pending buffer is dropped — only
+explicitly validated segments ever reach the CSV.
 """
 
 import csv
@@ -14,7 +15,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-DATA_DIR = Path(__file__).parent.parent / "data"
+DATA_DIR = Path(__file__).parent.parent.parent / "data"
 
 
 class DataCollector:

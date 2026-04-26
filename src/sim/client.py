@@ -14,7 +14,7 @@ from mlagents_envs.side_channel.engine_configuration_channel import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CONFIG = Path(__file__).parent.parent / "config" / "agents.json"
+DEFAULT_CONFIG = Path(__file__).parent.parent.parent / "config" / "agents.json"
 
 # L1 distance between two consecutive raycast vectors above which we consider
 # the sim has silently teleported the car (= track-line crossing).
@@ -34,9 +34,8 @@ class AgentState:
     """Snapshot of one agent's state at a given step."""
 
     agent_id: int
-    observations: np.ndarray  # raycast values [0, 1]
+    observations: np.ndarray  # raycast: -1 = no hit, positive = distance to wall
     reward: float
-    done: bool
 
 
 class SimulatorClient:
@@ -100,6 +99,10 @@ class SimulatorClient:
 
     @property
     def configured_num_rays(self) -> int:
+        # NOTE: agents.json may declare up to 2 agents per the PDF spec, but
+        # we currently handle only agents[0]. Multi-agent would need changes
+        # in the main loop (one buffer per agent) and DataCollector (one CSV
+        # per agent or per-agent columns).
         return self.config["agents"][0]["nbRay"]
 
     @property
@@ -120,7 +123,6 @@ class SimulatorClient:
                 agent_id=int(decision_steps.agent_id[i]),
                 observations=decision_steps.obs[0][i],
                 reward=float(decision_steps.reward[i]),
-                done=False,
             )
             for i in range(len(decision_steps))
         ]
@@ -130,7 +132,6 @@ class SimulatorClient:
                 agent_id=int(terminal_steps.agent_id[i]),
                 observations=terminal_steps.obs[0][i],
                 reward=float(terminal_steps.reward[i]),
-                done=True,
             )
             for i in range(len(terminal_steps))
         ]

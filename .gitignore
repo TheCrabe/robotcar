@@ -25,8 +25,10 @@ __pycache__/
 # Data (too large for git)
 data/*.csv
 
-# Unity simulator binary (downloaded separately from Epitech SharePoint)
-sim/
+# Unity simulator binary at project root (downloaded separately from
+# Epitech SharePoint). Anchored to root so we don't accidentally ignore
+# our own code packages like src/sim/.
+/sim/
 
 # Claude
 .claude/

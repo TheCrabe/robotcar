@@ -18,14 +18,10 @@ Controls (arrow keys are layout-independent and recommended):
 
 import argparse
 import logging
-import sys
-import time
 
-import numpy as np
-
-from src.client import SimulatorClient
-from src.input_handler import KeyboardHandler
-from src.data_collector import DataCollector
+from src.sim.client import SimulatorClient
+from src.sim.input_handler import KeyboardHandler
+from src.sim.data_collector import DataCollector
 
 logging.basicConfig(
     level=logging.INFO,
@@ -95,15 +91,11 @@ def main() -> None:
             step = 0
             try:
                 while not keyboard.should_quit:
-                    active, terminal = client.get_states()
-
-                    if terminal:
-                        reward = terminal[0].reward
-                        logger.info("Episode ended (reward=%.2f). Resetting.", reward)
-                        if collector:
-                            collector.drop_buffer(reason=f"crash (reward={reward:.2f})")
-                        client.reset()
-                        continue
+                    active, _ = client.get_states()
+                    # Note: the sim doesn't emit terminal steps on track-line
+                    # crossings (validated empirically). Crash detection is
+                    # done via client.detect_reset() below, on the L1 jump
+                    # in raycasts.
 
                     if not active:
                         client.step()
