@@ -7,13 +7,13 @@ Usage:
     python main.py --record                # enable data recording
     python main.py --time-scale 2.0        # speed up simulation
 
-Controls (AZERTY/QWERTY):
-    Z/W     accelerate
-    S       brake / reverse
-    Q/A     steer left
-    D       steer right
-    SPACE   emergency brake
-    ESC     quit
+Controls (arrow keys are layout-independent and recommended):
+    ↑ / Z / W       accelerate
+    ↓ / S           reverse
+    ← / Q / A       steer left
+    → / D           steer right
+    SPACE           commit current buffer (validate clean lap(s) so far)
+    ESC             quit — uncommitted buffer is DISCARDED (press SPACE first if you want to keep it)
 """
 
 import argparse
@@ -43,7 +43,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=5004, help="Simulator port")
     parser.add_argument("--record", action="store_true", help="Record driving data")
     parser.add_argument(
+        "--track",
+        type=str,
+        default=None,
+        help="Track name (tagged into the recorded CSV filename)",
+    )
+    parser.add_argument(
         "--time-scale", type=float, default=1.0, help="Simulation speed multiplier"
+    )
+    parser.add_argument(
+        "--debug-keys",
+        action="store_true",
+        help="Log every captured keypress (diagnose layout issues)",
     )
     return parser.parse_args()
 
@@ -58,11 +69,23 @@ def main() -> None:
         time_scale=args.time_scale,
     ) as client:
         logger.info(
-            "Agent config: fov=%d, rays=%d", client.fov, client.num_rays
+            "Agent: fov=%d (config), rays=%d (live, config wanted %d)",
+            client.fov,
+            client.num_rays,
+            client.configured_num_rays,
         )
+        if client.num_rays != client.configured_num_rays:
+            logger.warning(
+                "Simulator did not honour --config-path (got %d rays, expected %d). "
+                "Continuing with live shape.",
+                client.num_rays,
+                client.configured_num_rays,
+            )
 
-        keyboard = KeyboardHandler()
-        collector = DataCollector(client.num_rays) if args.record else None
+        keyboard = KeyboardHandler(debug_keys=args.debug_keys)
+        collector = (
+            DataCollector(client.num_rays, track=args.track) if args.record else None
+        )
 
         with keyboard:
             if collector:
@@ -75,10 +98,10 @@ def main() -> None:
                     active, terminal = client.get_states()
 
                     if terminal:
-                        logger.info(
-                            "Episode ended (reward=%.2f). Resetting.",
-                            terminal[0].reward,
-                        )
+                        reward = terminal[0].reward
+                        logger.info("Episode ended (reward=%.2f). Resetting.", reward)
+                        if collector:
+                            collector.drop_buffer(reason=f"crash (reward={reward:.2f})")
                         client.reset()
                         continue
 
@@ -92,7 +115,30 @@ def main() -> None:
                     actions = {state.agent_id: action for state in active}
                     client.send_actions(actions)
 
-                    # Record data for each agent
+                    # Detect sim-internal reset (track-line crossing) BEFORE
+                    # recording: the brutal raycast jump is the only signal
+                    # the sim leaks. If detected, drop the buffer so the
+                    # crash trajectory doesn't pollute the dataset.
+                    reset_detected = False
+                    for state in active:
+                        is_reset, l1 = client.detect_reset(state)
+                        if is_reset:
+                            reset_detected = True
+                            logger.info(
+                                "Sim reset detected at step %d (agent=%d, L1=%.0f)",
+                                step, state.agent_id, l1,
+                            )
+                            break
+                    if reset_detected and collector:
+                        collector.drop_buffer(reason="sim reset (raycast L1 jump)")
+
+                    # Manual commit on SPACE: user validates the current buffer
+                    # as a clean run (e.g., "I just finished a clean lap").
+                    if collector and keyboard.consume_commit():
+                        collector.commit_buffer(reason="manual (SPACE)")
+
+                    # Record data for each agent (frame is now part of the
+                    # new post-reset / post-commit segment)
                     if collector:
                         for state in active:
                             collector.record(state.observations, action)
@@ -101,8 +147,13 @@ def main() -> None:
                     step += 1
 
                     if step % 500 == 0:
-                        samples = collector.sample_count if collector else 0
-                        logger.info("Step %d | samples recorded: %d", step, samples)
+                        if collector:
+                            logger.info(
+                                "Step %d | kept: %d | pending in buffer: %d",
+                                step, collector.sample_count, collector.buffer_size,
+                            )
+                        else:
+                            logger.info("Step %d", step)
 
             except KeyboardInterrupt:
                 logger.info("Interrupted by user")

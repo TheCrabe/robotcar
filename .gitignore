@@ -25,5 +25,8 @@ __pycache__/
 # Data (too large for git)
 data/*.csv
 
+# Unity simulator binary (downloaded separately from Epitech SharePoint)
+sim/
+
 # Claude
 .claude/
