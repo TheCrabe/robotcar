@@ -11,3 +11,10 @@ PyYAML==6.0.3
 setuptools==82.0.1
 six==1.17.0
 typing_extensions==4.15.0
+
+# PDF link extraction (one-shot use during sim binary discovery)
+pypdf==6.10.2
+
+# Behavioral cloning model — install with the CPU wheel index:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch==2.11.0+cpu
