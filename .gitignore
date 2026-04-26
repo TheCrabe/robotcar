@@ -25,6 +25,9 @@ __pycache__/
 # Data (too large for git)
 data/*.csv
 
+# Trained model checkpoints
+models/
+
 # Unity simulator binary at project root (downloaded separately from
 # Epitech SharePoint). Anchored to root so we don't accidentally ignore
 # our own code packages like src/sim/.

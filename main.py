@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Robocar Racing Simulator — manual driving & data collection.
+"""Robocar Racing Simulator — manual driving, data collection & inference.
 
 Usage:
-    python main.py                         # connect to running simulator
-    python main.py --sim path/to/binary    # launch simulator binary
-    python main.py --record                # enable data recording
-    python main.py --time-scale 2.0        # speed up simulation
+    python main.py --sim path/to/binary                  # manual driving
+    python main.py --sim ... --record --track Track1     # collect data
+    python main.py --sim ... --model models/best.pt      # let the model drive
+    python main.py --sim ... --time-scale 2.0            # speed up sim
 
-Controls (arrow keys are layout-independent and recommended):
+Controls (manual mode only):
     ↑ / Z / W       accelerate
     ↓ / S           reverse
     ← / Q / A       steer left
     → / D           steer right
     SPACE           commit current buffer (validate clean lap(s) so far)
-    ESC             quit — uncommitted buffer is DISCARDED (press SPACE first if you want to keep it)
+    ESC             quit — uncommitted buffer is DISCARDED
 """
 
 import argparse
@@ -22,6 +22,7 @@ import logging
 from src.sim.client import SimulatorClient
 from src.sim.input_handler import KeyboardHandler
 from src.sim.data_collector import DataCollector
+from src.ml.inference import ModelDriver
 
 logging.basicConfig(
     level=logging.INFO,
@@ -52,6 +53,13 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Log every captured keypress (diagnose layout issues)",
     )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Path to a trained checkpoint. If set, the model drives instead "
+             "of the keyboard (record/track flags are ignored).",
+    )
     return parser.parse_args()
 
 
@@ -79,14 +87,23 @@ def main() -> None:
             )
 
         keyboard = KeyboardHandler(debug_keys=args.debug_keys)
-        collector = (
-            DataCollector(client.num_rays, track=args.track) if args.record else None
-        )
+
+        driver: ModelDriver | None = None
+        collector: DataCollector | None = None
+        if args.model:
+            driver = ModelDriver(args.model)
+            if args.record:
+                logger.warning("--record ignored in model-inference mode")
+        elif args.record:
+            collector = DataCollector(client.num_rays, track=args.track)
 
         with keyboard:
             if collector:
                 collector.start()
-            logger.info("Ready — drive the car! (ESC to quit)")
+            if driver:
+                logger.info("Model is driving — ESC to quit.")
+            else:
+                logger.info("Ready — drive the car! (ESC to quit)")
 
             step = 0
             try:
@@ -101,10 +118,17 @@ def main() -> None:
                         client.step()
                         continue
 
-                    action = keyboard.get_action()
-
-                    # Send same action to all active agents
-                    actions = {state.agent_id: action for state in active}
+                    # Build actions: model decides per-agent from its own
+                    # observations; keyboard issues one action shared across
+                    # all active agents.
+                    if driver:
+                        actions = {
+                            state.agent_id: driver.get_action(state.observations)
+                            for state in active
+                        }
+                    else:
+                        manual = keyboard.get_action()
+                        actions = {state.agent_id: manual for state in active}
                     client.send_actions(actions)
 
                     # Detect sim-internal reset (track-line crossing) BEFORE
@@ -133,7 +157,7 @@ def main() -> None:
                     # new post-reset / post-commit segment)
                     if collector:
                         for state in active:
-                            collector.record(state.observations, action)
+                            collector.record(state.observations, actions[state.agent_id])
 
                     client.step()
                     step += 1
