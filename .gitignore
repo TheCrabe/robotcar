@@ -22,8 +22,8 @@ Thumbs.db
 __pycache__/
 *.pyc
 
-# Data (too large for git)
-data/*.csv
+# Data (too large for git) — recursive so archive/ and excluded/ are covered too
+data/**/*.csv
 
 # Trained model checkpoints
 models/

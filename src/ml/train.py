@@ -17,7 +17,7 @@ from pathlib import Path
 
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from src.ml.dataset import make_train_val
 from src.ml.model import DrivingMLP
@@ -34,6 +34,36 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hidden", type=int, default=64)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--val-fraction", type=float, default=0.2)
+    parser.add_argument(
+        "--weighted-sampling",
+        action="store_true",
+        help="Over-sample turn frames during training (counters dataset bias "
+             "toward straight-line driving). See compute_sample_weights().",
+    )
+    parser.add_argument(
+        "--stack-size",
+        type=int,
+        default=1,
+        help="Stack the last N raycast frames into the model's input. "
+             "Gives temporal context to disambiguate identical-looking "
+             "frames during turns (combats compounding-error failures).",
+    )
+    parser.add_argument(
+        "--alpha-steer",
+        type=float,
+        default=1.0,
+        help="Sample-weight multiplier for |steering|. Higher = more "
+             "aggressive over-sampling of turn frames. Used with "
+             "--weighted-sampling. Default 1.0; try 5.0 to fight under-"
+             "commitment in hard turns.",
+    )
+    parser.add_argument(
+        "--alpha-accel",
+        type=float,
+        default=1.0,
+        help="Sample-weight multiplier for (1 - acceleration). Higher = "
+             "more over-sampling of brake/release frames.",
+    )
     return parser.parse_args()
 
 
@@ -84,15 +114,38 @@ def main() -> None:
     torch.manual_seed(args.seed)
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
-    train_ds, val_ds = make_train_val(val_fraction=args.val_fraction, seed=args.seed)
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True)
+    train_ds, val_ds, train_weights = make_train_val(
+        val_fraction=args.val_fraction,
+        seed=args.seed,
+        stack_size=args.stack_size,
+        alpha_steer=args.alpha_steer,
+        alpha_accel=args.alpha_accel,
+    )
+    if args.weighted_sampling:
+        sampler = WeightedRandomSampler(
+            weights=torch.from_numpy(train_weights).double(),
+            num_samples=len(train_weights),
+            replacement=True,
+        )
+        train_loader = DataLoader(train_ds, batch_size=args.batch_size, sampler=sampler)
+        logger.info(
+            "Weighted sampling enabled (turn frames over-sampled ~%.0fx)",
+            train_weights.max() / train_weights.min(),
+        )
+    else:
+        train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False)
 
-    # Probe the dataset to size the input layer
-    num_rays = train_ds[0][0].shape[0]
-    model = DrivingMLP(num_rays=num_rays, hidden=args.hidden)
+    # Probe the dataset to size the input layer. The training tensor is
+    # already stacked, so we recover the per-frame ray count by dividing.
+    input_dim = train_ds[0][0].shape[0]
+    num_rays = input_dim // args.stack_size
+    model = DrivingMLP(num_rays=num_rays, hidden=args.hidden, stack_size=args.stack_size)
     n_params = sum(p.numel() for p in model.parameters())
-    logger.info("Model: %d params (%d rays → %d hidden → 2)", n_params, num_rays, args.hidden)
+    logger.info(
+        "Model: %d params (%d rays × %d stack = %d input → %d hidden → 2)",
+        n_params, num_rays, args.stack_size, input_dim, args.hidden,
+    )
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     loss_fn = nn.MSELoss()
@@ -112,6 +165,7 @@ def main() -> None:
                     "val_loss": va_loss,
                     "num_rays": num_rays,
                     "hidden": args.hidden,
+                    "stack_size": args.stack_size,
                     "state_dict": model.state_dict(),
                 },
                 MODELS_DIR / "best.pt",

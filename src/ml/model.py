@@ -7,18 +7,21 @@ import torch.nn as nn
 class DrivingMLP(nn.Module):
     """Simple feed-forward network: rays → hidden → action.
 
-    Architecture: ``num_rays → hidden → hidden → 2 (accel, steer)``,
+    Architecture: ``input_dim → hidden → hidden → 2 (accel, steer)``,
     ReLU activations between layers, ``tanh`` on the output to bound
     predictions to [-1, 1] — matching the simulator's action range.
 
-    Default ``hidden=64`` keeps the model under ~8k parameters: trivial to
-    train on CPU, plenty of capacity for behavioral cloning on 70k samples.
+    ``input_dim = num_rays * stack_size`` — when ``stack_size > 1``, the
+    model receives the last ``stack_size`` raycast frames concatenated, which
+    gives it temporal context (e.g. "I've been steering left for a few frames,
+    so this ambiguous wall pattern means 'continue left'").
     """
 
-    def __init__(self, num_rays: int = 50, hidden: int = 64):
+    def __init__(self, num_rays: int = 50, hidden: int = 64, stack_size: int = 1):
         super().__init__()
+        input_dim = num_rays * stack_size
         self.net = nn.Sequential(
-            nn.Linear(num_rays, hidden),
+            nn.Linear(input_dim, hidden),
             nn.ReLU(),
             nn.Linear(hidden, hidden),
             nn.ReLU(),

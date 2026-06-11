@@ -60,6 +60,14 @@ def parse_args() -> argparse.Namespace:
         help="Path to a trained checkpoint. If set, the model drives instead "
              "of the keyboard (record/track flags are ignored).",
     )
+    parser.add_argument(
+        "--accel-cap",
+        type=float,
+        default=None,
+        help="Cap acceleration (e.g. 0.7) for BOTH keyboard and model. "
+             "Use the same value at record-time and inference-time so the "
+             "training distribution matches what the model will encounter.",
+    )
     return parser.parse_args()
 
 
@@ -97,6 +105,9 @@ def main() -> None:
         elif args.record:
             collector = DataCollector(client.num_rays, track=args.track)
 
+        if args.accel_cap is not None:
+            logger.info("Acceleration capped at %.2f (applies to both keyboard and model)", args.accel_cap)
+
         with keyboard:
             if collector:
                 collector.start()
@@ -129,6 +140,15 @@ def main() -> None:
                     else:
                         manual = keyboard.get_action()
                         actions = {state.agent_id: manual for state in active}
+
+                    # Single source of truth for the speed governor: applies
+                    # to both keyboard input and model output, so the training
+                    # distribution matches inference-time behavior.
+                    if args.accel_cap is not None:
+                        for action in actions.values():
+                            if action[0] > args.accel_cap:
+                                action[0] = args.accel_cap
+
                     client.send_actions(actions)
 
                     # Detect sim-internal reset (track-line crossing) BEFORE
@@ -145,8 +165,14 @@ def main() -> None:
                                 step, state.agent_id, l1,
                             )
                             break
-                    if reset_detected and collector:
-                        collector.drop_buffer(reason="sim reset (raycast L1 jump)")
+                    if reset_detected:
+                        if collector:
+                            collector.drop_buffer(reason="sim reset (raycast L1 jump)")
+                        if driver:
+                            # Drop the model's temporal buffer too — past
+                            # frames belong to the pre-teleport trajectory
+                            # and would mislead the next prediction.
+                            driver.reset()
 
                     # Manual commit on SPACE: user validates the current buffer
                     # as a clean run (e.g., "I just finished a clean lap").
